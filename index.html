@@ -3014,6 +3014,19 @@
 
       try {
         await ensureQrImageReadyForExport();
+        await Promise.all(
+          Array.from(document.querySelectorAll('#certStage img')).map(async (img) => {
+            if (!img.complete) {
+              await new Promise((resolve) => {
+                img.addEventListener('load', resolve, { once: true });
+                img.addEventListener('error', resolve, { once: true });
+              });
+            }
+            if (typeof img.decode === 'function') {
+              await img.decode().catch(() => {});
+            }
+          })
+        );
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
         const sheets = Array.from(document.querySelectorAll('#certStage .certificate-sheet'))
