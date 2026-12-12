@@ -2057,7 +2057,7 @@
           </p>
 
           <!-- NAMA PENERIMA -->
-          <h2 id="out_recipient_name" class="recipient-name text-[#0c0c0c] uppercase">&#160;</h2>
+          <h2 id="out_recipient_name" class="recipient-name text-[#0c0c0c]">&#160;</h2>
 
           <p class="detail-following text-[#2a2a2a]">
             Telah mengikuti
@@ -2447,6 +2447,67 @@
       }
     }
 
+    // ============ NAME FORMATTING HELPERS ============
+    // Common Indonesian academic/professional title patterns
+    const GELAR_PATTERNS = [
+      /^(dr\.?|Dr\.?|prof\.?|Prof\.?|h\.?|H\.?)\s+/i,
+      /\s+(dr\.?|Dr\.?|prof\.?|Prof\.?|h\.?|H\.?)$/i,
+      /\s+(S\.[A-Z]{1,3}|M\.[A-Z]{1,3}|PhD|Ph\.D\.?|Sc\.D\.?|Ed\.D\.?)\.?$/i,
+      /\s+(Sp\.[A-Z]{1,3}|Subsp\.[A-Z]{1,3})\.?$/i,
+      /\s+(Amd\.[A-Z]{1,4})\.?$/i,
+      /\s+(A\.Md\.[A-Z]{1,4})\.?$/i,
+      /\s+(S\.Kep|M\.Kep|Ners)\.?$/i,
+      /\s+(S\.Pd|M\.Pd|S\.Si|M\.Si|S\.Kom|M\.Kom|S\.E|M\.E|S\.H|M\.H|S\.T|M\.T)\.?$/i,
+    ];
+
+    function toTitleCase(str) {
+      return str
+        .toLowerCase()
+        .split(/\s+/)
+        .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+    }
+
+    function parseNameAndGelar(fullName) {
+      const trimmed = fullName.trim();
+      if (!trimmed) return { name: '', gelar: '' };
+
+      // Check for comma-separated format: "Name, Gelar"
+      const commaParts = trimmed.split(/\s*,\s*/);
+      if (commaParts.length === 2) {
+        return { name: commaParts[0].trim(), gelar: commaParts[1].trim() };
+      }
+
+      // Check for space-separated gelar at the end
+      for (const pattern of GELAR_PATTERNS) {
+        const match = trimmed.match(pattern);
+        if (match) {
+          const gelar = match[0].trim();
+          const name = trimmed.slice(0, trimmed.length - gelar.length).trim();
+          if (name) return { name, gelar };
+        }
+      }
+
+      return { name: trimmed, gelar: '' };
+    }
+
+    function formatNameForCertificate(fullName) {
+      const { name, gelar } = parseNameAndGelar(fullName);
+      const formattedName = name.toUpperCase();
+      return gelar ? `${formattedName}, ${gelar}` : formattedName;
+    }
+
+    function formatNameForLampiran(fullName) {
+      const { name, gelar } = parseNameAndGelar(fullName);
+      const formattedName = toTitleCase(name);
+      return gelar ? `${formattedName}, ${gelar}` : formattedName;
+    }
+
+    function formatNameForKlasik(fullName) {
+      // Klasik template: title case for name, keep gelar as-is
+      return formatNameForLampiran(fullName);
+    }
+
     // Ganti template sertifikat; ganti juga data contoh jika formulir masih memakai contoh template sebelumnya
     function setTemplate(id, options = {}) {
       const prevTemplate = activeTemplate;
@@ -2594,7 +2655,33 @@
       
       if (elInput && elOutput) {
         elInput.addEventListener('input', () => {
-          elOutput.textContent = elInput.value || '\u00a0';
+          let value = elInput.value;
+          if (!value) {
+            elOutput.textContent = '\u00a0';
+            return;
+          }
+          
+          // Apply specific formatting based on output element
+          switch (field.output) {
+            case 'out_recipient_name':
+              // Kemenkes certificate: uppercase name, keep gelar proper case
+              value = formatNameForCertificate(value);
+              break;
+            case 'out_curriculum_name':
+              // Lampiran: title case name, keep gelar proper case
+              value = formatNameForLampiran(value);
+              break;
+            case 'out_recipient_name_kl':
+              // Klasik certificate: title case name, keep gelar proper case
+              value = formatNameForKlasik(value);
+              break;
+            case 'out_signer_name':
+              // Signer name: title case, keep gelar proper case
+              value = formatNameForLampiran(value);
+              break;
+          }
+          
+          elOutput.textContent = value;
         });
       }
     });
