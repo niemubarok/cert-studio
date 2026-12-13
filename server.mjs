@@ -1,7 +1,8 @@
 import { createReadStream, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { basename, extname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MAX_ATTACHMENT_BYTES, uploadAttachment } from './lib/cloudinary.mjs';
 
 const workspaceRoot = fileURLToPath(new URL('.', import.meta.url));
 try {
@@ -30,8 +31,7 @@ async function getLocalSqliteDb() {
   localDb = db;
   return localDb;
 }
-const apiBase = 'https://me-qr.com/api/v2';
-const maxRequestBytes = 12 * 1024 * 1024;
+const maxRequestBytes = MAX_ATTACHMENT_BYTES;
 const localOrigins = new Set([
   'http://127.0.0.1:5500',
   'http://localhost:5500',
@@ -76,109 +76,13 @@ async function readJson(request) {
   }
 }
 
-async function readApiJson(response) {
-  const text = await response.text();
-  try {
-    return { data: JSON.parse(text), text };
-  } catch {
-    return { data: null, text };
-  }
-}
-
-function apiResponseDetails(result) {
-  return result.text.trim().slice(0, 500) || 'ME-QR mengembalikan respons kosong.';
-}
-
-async function createFileQr(request, response) {
+async function createCloudinaryUpload(request, response) {
   try {
     const input = await readJson(request);
-    const clientToken = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
-    const token = clientToken || process.env.ME_QR_API_TOKEN;
-    if (!token) {
-      sendJson(response, 400, { error: 'Masukkan ME-QR API Key di UI atau atur ME_QR_API_TOKEN di environment server lokal.' });
-      return;
-    }
-
-    const imageMatch = typeof input.file === 'string'
-      ? input.file.match(/^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/)
-      : null;
-    const fileName = typeof input.fileName === 'string'
-      ? basename(input.fileName).replace(/[^a-zA-Z0-9._-]/g, '-')
-      : '';
-
-    if (!imageMatch || !fileName || extname(fileName).toLowerCase() !== '.png') {
-      sendJson(response, 400, { error: 'Unggah lampiran PNG yang valid.' });
-      return;
-    }
-
-    const headers = {
-      'Content-Type': 'application/json',
-      'X-AUTH-TOKEN': token
-    };
-    const createResponse = await fetch(`${apiBase}/qr/file/create`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        qrFieldsData: {
-          file: input.file,
-          fileName
-        },
-        title: `Lampiran ${fileName}`,
-        format: 'json'
-      })
-    });
-    const created = await readApiJson(createResponse);
-
-    if (!createResponse.ok) {
-      sendJson(response, 502, {
-        error: `ME-QR menolak pembuatan QR (HTTP ${createResponse.status}).`,
-        details: apiResponseDetails(created)
-      });
-      return;
-    }
-
-    if (typeof created.data?.url === 'string') {
-      const qrImageUrl = created.data.qrUrl || null;
-      sendJson(response, 200, { url: created.data.url, qrImageUrl });
-      return;
-    }
-
-    const entryId = created.data?.id;
-    if ((typeof entryId !== 'number' && typeof entryId !== 'string') || String(entryId).length === 0) {
-      sendJson(response, 502, {
-        error: 'ME-QR menerima pembuatan QR, tetapi respons POST tidak menyertakan ID untuk melihat URL publik.',
-        details: apiResponseDetails(created)
-      });
-      return;
-    }
-
-    const viewUrl = `${apiBase}/qr/file/${encodeURIComponent(String(entryId))}?format=json`;
-    const viewResponse = await fetch(viewUrl, { headers: { 'X-AUTH-TOKEN': token } });
-    const viewed = await readApiJson(viewResponse);
-    if (!viewResponse.ok || typeof viewed.data?.url !== 'string') {
-      sendJson(response, 502, {
-        error: `Gagal mengambil data QR dari ME-QR (HTTP ${viewResponse.status}).`,
-        details: apiResponseDetails(viewed)
-      });
-      return;
-    }
-
-    let qrImageUrl = viewed.data.qrUrl;
-    if (typeof qrImageUrl !== 'string' || qrImageUrl.length === 0) {
-      const imageResponse = await fetch(`${apiBase}/qr/file/${encodeURIComponent(String(entryId))}?format=png`, {
-        headers: { 'X-AUTH-TOKEN': token }
-      });
-      if (!imageResponse.ok) {
-        sendJson(response, 502, { error: `Gagal mengambil gambar QR dari ME-QR (HTTP ${imageResponse.status}).` });
-        return;
-      }
-      const image = Buffer.from(await imageResponse.arrayBuffer()).toString('base64');
-      qrImageUrl = `data:image/png;base64,${image}`;
-    }
-
-    sendJson(response, 200, { url: viewed.data.url, qrImageUrl });
+    const result = await uploadAttachment(input);
+    sendJson(response, 200, { url: result.url, publicId: result.publicId });
   } catch (error) {
-    sendJson(response, error.status || 502, { error: error.message || 'Gagal terhubung ke ME-QR.' });
+    sendJson(response, error.status || 502, { error: error.message || 'Gagal mengunggah lampiran ke Cloudinary.' });
   }
 }
 
@@ -308,11 +212,11 @@ const server = createServer(async (request, response) => {
     return;
   }
 
-  if (requestUrl.pathname === '/api/qr/file') {
+  if (requestUrl.pathname === '/api/cloudinary/upload') {
     if (applyLocalCors(request, response, 'POST, OPTIONS')) return;
 
     if (request.method === 'POST') {
-      await createFileQr(request, response);
+      await createCloudinaryUpload(request, response);
       return;
     }
   }

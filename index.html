@@ -1943,29 +1943,16 @@
             </div>
           </header>
           <div class="field">
-            <label for="in_meqr_api_key">ME-QR API Key</label>
-            <div class="input-action-wrap">
-              <input type="password" id="in_meqr_api_key" autocomplete="off" placeholder="Opsional jika sudah diatur di server (.env)">
-              <button type="button" id="toggleMeQrKeyButton" class="input-action-btn" onclick="toggleMeQrKeyVisibility()" aria-label="Tampilkan atau sembunyikan API Key" title="Tampilkan / sembunyikan">
-                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/>
-                  <circle cx="12" cy="12" r="2.8" stroke-width="1.8"/>
-                </svg>
-              </button>
-            </div>
-            <p class="field-hint">Tersimpan di browser ini. Kosongkan untuk memakai token dari environment server.</p>
-          </div>
-          <div class="field">
             <label for="in_qr_data">URL / Teks QR Verifikasi</label>
             <input type="text" id="in_qr_data" value="https://kemkes.go.id/verifikasi/KT.03.02/F/7413026/SER/2026" placeholder="https://tautan-verifikasi atau unggah lampiran">
-            <button id="uploadAttachmentButton" type="button" onclick="uploadAttachmentToMeQr()" class="btn btn-block qr-upload">
+            <button id="uploadAttachmentButton" type="button" onclick="uploadAttachmentToCloudinary()" class="btn btn-block qr-upload">
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 16V4.5M7.5 9 12 4.5 16.5 9M5 15.5v3A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-3"/>
               </svg>
-              Unggah Lampiran ke ME-QR
+              Unggah Lampiran ke Cloudinary
             </button>
             <p id="qrUploadStatus" class="status-line" role="status" aria-live="polite"></p>
-            <p class="field-hint">QR dibuat otomatis dari lampiran daftar mata pembelajaran, lalu tautannya dipasang ke sertifikat.</p>
+            <p class="field-hint">Lampiran diunggah ke Cloudinary, lalu URL gambarnya otomatis dipasang sebagai isi QR sertifikat.</p>
           </div>
         </section>
 
@@ -3172,36 +3159,33 @@
       }
     }
 
-    async function uploadAttachmentToMeQr() {
+    async function uploadAttachmentToCloudinary() {
       const button = document.getElementById('uploadAttachmentButton');
       const status = document.getElementById('qrUploadStatus');
       button.disabled = true;
-      setBusy(true, 'Mengunggah lampiran ke ME-QR…');
+      setBusy(true, 'Mengunggah lampiran ke Cloudinary…');
       status.textContent = 'Membuat dan mengunggah lampiran…';
       status.classList.remove('is-error', 'is-ok');
       status.classList.add('is-busy');
 
       try {
         const canvas = await createCurriculumCanvas();
-        const apiKey = document.getElementById('in_meqr_api_key')?.value.trim() || '';
-        const response = await fetch(getApiUrl('/api/qr/file'), {
+        const response = await fetch(getApiUrl('/api/cloudinary/upload'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fileName: getCurriculumFilename(),
-            file: canvas.toDataURL('image/png'),
-            ...(apiKey ? { apiKey } : {})
+            file: canvas.toDataURL('image/png')
           })
         });
         const result = await response.json();
-        if (!response.ok) {
-          const errorMessage = [result.error, result.details].filter(Boolean).join(' | ');
-          throw new Error(errorMessage || 'ME-QR gagal membuat QR untuk lampiran.');
+        if (!response.ok || typeof result.url !== 'string') {
+          throw new Error(result.error || 'Cloudinary gagal mengunggah lampiran.');
         }
 
         qrInput.value = result.url;
-        qrImg.src = result.qrImageUrl;
-        status.textContent = 'Lampiran diunggah. QR kini membuka lampiran yang dihosting ME-QR.';
+        setQrCodeValue(result.url);
+        status.textContent = 'Lampiran diunggah ke Cloudinary. QR kini membuka tautan gambar lampiran.';
         status.classList.remove('is-busy', 'is-error');
         status.classList.add('is-ok');
         showToast('Lampiran terunggah dan QR sertifikat diperbarui.');
@@ -3214,35 +3198,6 @@
         button.disabled = false;
         setBusy(false);
       }
-    }
-
-    // Penyimpanan lokal ME-QR API Key di browser
-    const MEQR_API_KEY_STORAGE = 'meqr_api_key';
-    const meQrKeyInput = document.getElementById('in_meqr_api_key');
-    if (meQrKeyInput) {
-      try {
-        meQrKeyInput.value = localStorage.getItem(MEQR_API_KEY_STORAGE) || '';
-      } catch {
-        // Abaikan jika localStorage tidak tersedia
-      }
-      meQrKeyInput.addEventListener('input', () => {
-        const value = meQrKeyInput.value.trim();
-        try {
-          if (value) {
-            localStorage.setItem(MEQR_API_KEY_STORAGE, value);
-          } else {
-            localStorage.removeItem(MEQR_API_KEY_STORAGE);
-          }
-        } catch {
-          // Abaikan jika localStorage tidak tersedia
-        }
-      });
-    }
-
-    function toggleMeQrKeyVisibility() {
-      const input = document.getElementById('in_meqr_api_key');
-      if (!input) return;
-      input.type = input.type === 'password' ? 'text' : 'password';
     }
 
     // Penanganan pembaruan QR Code dinamis untuk URL yang diedit manual
