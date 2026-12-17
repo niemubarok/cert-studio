@@ -2292,9 +2292,9 @@
     <div class="dashboard-shell">
       <header class="dashboard-header">
         <div>
-          <p class="eyebrow">Arsip lokal</p>
+          <p class="eyebrow" id="draftEyebrow">Arsip lokal</p>
           <h1>Draft Sertifikat</h1>
-          <p>Semua draft tersimpan di perangkat ini. Buka kembali, perbarui, lalu cetak tanpa kehilangan data.</p>
+          <p id="draftSubtitle">Semua draft tersimpan di perangkat ini. Buka kembali, perbarui, lalu cetak tanpa kehilangan data.</p>
         </div>
         <div class="dash-actions">
           <button type="button" onclick="showEditor()" class="btn btn-outline">
@@ -2318,8 +2318,8 @@
           <span class="stat-label">Draft tersimpan</span>
         </div>
         <div class="stat-card">
-          <span class="stat-value">SQLite</span>
-          <span class="stat-note">Penyimpanan browser</span>
+          <span class="stat-value" id="draftStorageValue">SQLite</span>
+          <span class="stat-note" id="draftStorageNote">Penyimpanan browser</span>
         </div>
         <label class="search-box" for="draftSearch">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -2386,6 +2386,29 @@
 
     function isApiBackedStorage() {
       return draftStorageMode === 'local-sqlite' || draftStorageMode === 'neon';
+    }
+
+    function updateDraftStorageLabels() {
+      const value = document.getElementById('draftStorageValue');
+      const note = document.getElementById('draftStorageNote');
+      const eyebrow = document.getElementById('draftEyebrow');
+      const subtitle = document.getElementById('draftSubtitle');
+      if (draftStorageMode === 'neon') {
+        if (value) value.textContent = 'Neon';
+        if (note) note.textContent = 'Database cloud';
+        if (eyebrow) eyebrow.textContent = 'Arsip cloud';
+        if (subtitle) subtitle.textContent = 'Semua draft tersimpan di database Neon dan tersinkron antar perangkat.';
+      } else if (draftStorageMode === 'local-sqlite') {
+        if (value) value.textContent = 'SQLite';
+        if (note) note.textContent = 'Server lokal';
+        if (eyebrow) eyebrow.textContent = 'Arsip lokal';
+        if (subtitle) subtitle.textContent = 'Semua draft tersimpan di drafts.sqlite pada server ini.';
+      } else {
+        if (value) value.textContent = 'SQLite';
+        if (note) note.textContent = 'Penyimpanan browser';
+        if (eyebrow) eyebrow.textContent = 'Arsip lokal';
+        if (subtitle) subtitle.textContent = 'Semua draft tersimpan di perangkat ini. Buka kembali, perbarui, lalu cetak tanpa kehilangan data.';
+      }
     }
 
     const databaseReady = initializeDraftDatabase();
@@ -2649,6 +2672,7 @@
           const config = await fetchLocalJson('/api/config');
           if (config.storageMode === 'neon' || config.storageMode === 'local-sqlite') {
             draftStorageMode = config.storageMode;
+            updateDraftStorageLabels();
             let imported = 0;
             if (config.storageMode === 'neon') {
               try {
@@ -2676,6 +2700,8 @@
         });
         draftStorage = await openDraftStorage();
         const storedDatabase = await readStoredDatabase();
+        draftStorageMode = 'browser';
+        updateDraftStorageLabels();
         draftDb = storedDatabase ? new SQL.Database(storedDatabase) : new SQL.Database();
         draftDb.run(`CREATE TABLE IF NOT EXISTS drafts (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
