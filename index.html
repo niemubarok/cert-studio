@@ -2584,17 +2584,86 @@
       localSqliteDrafts = Array.isArray(result.drafts) ? result.drafts : [];
     }
 
+    function readNeonImportMarker(db) {
+      return new Promise((resolve, reject) => {
+        const request = db.transaction('database', 'readonly').objectStore('database').get('neonImportDone');
+        request.onsuccess = () => resolve(Boolean(request.result));
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    function markNeonImportDone(db) {
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction('database', 'readwrite');
+        transaction.objectStore('database').put(true, 'neonImportDone');
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+      });
+    }
+
+    async function importBrowserDraftsToNeon() {
+      const db = await openDraftStorage();
+      if (await readNeonImportMarker(db)) return 0;
+
+      const bytes = await new Promise((resolve, reject) => {
+        const request = db.transaction('database', 'readonly').objectStore('database').get('sqlite');
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => reject(request.error);
+      });
+      if (!bytes) {
+        await markNeonImportDone(db);
+        return 0;
+      }
+
+      const SQL = await initSqlJs({
+        locateFile: filename => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.13.0/${filename}`
+      });
+      const legacyDb = new SQL.Database(bytes);
+      let result = [];
+      try {
+        result = legacyDb.exec('SELECT id, recipient_name, certificate_number, data_json, created_at, updated_at FROM drafts');
+      } finally {
+        legacyDb.close();
+      }
+      if (!result.length) {
+        await markNeonImportDone(db);
+        return 0;
+      }
+
+      const drafts = result[0].values.map(([id, recipient_name, certificate_number, data_json, created_at, updated_at]) => ({
+        id, recipient_name, certificate_number, data_json, created_at, updated_at, import_key: `browser:${id}`
+      }));
+      const response = await fetchLocalJson('/api/drafts/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drafts })
+      });
+      await markNeonImportDone(db);
+      return response.imported || drafts.length;
+    }
+
     async function initializeDraftDatabase() {
       try {
         try {
           const config = await fetchLocalJson('/api/config');
           if (config.storageMode === 'neon' || config.storageMode === 'local-sqlite') {
             draftStorageMode = config.storageMode;
+            let imported = 0;
+            if (config.storageMode === 'neon') {
+              try {
+                imported = await importBrowserDraftsToNeon();
+              } catch (error) {
+                console.warn('Gagal mengimpor draft browser ke Neon:', error);
+              }
+            }
             await refreshLocalDrafts();
             renderDraftList();
             document.getElementById('saveDraftButton').disabled = false;
             setDraftStatus(config.storageMode === 'neon'
-              ? 'Neon aktif. Draft tersimpan di database Neon.'
+              ? (imported > 0
+                ? `Neon aktif. ${imported} draft lama dari browser berhasil diimpor.`
+                : 'Neon aktif. Draft tersimpan di database Neon.')
               : 'SQLite lokal aktif. Draft tersimpan di drafts.sqlite.');
             return true;
           }

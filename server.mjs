@@ -47,6 +47,56 @@ function formatDraftRow(row) {
   return draft;
 }
 
+function parseTimestamp(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+async function insertNeonDraft({ recipientName, certificateNumber, data, importKey = null, createdAt = null, updatedAt = null }) {
+  const pool = await getPgPool();
+  const result = await pool.query(
+    `INSERT INTO drafts (recipient_name, certificate_number, data_json, created_at, updated_at, import_key)
+     VALUES ($1, $2, $3, COALESCE($4::timestamptz, now()), COALESCE($5::timestamptz, now()), $6)
+     ON CONFLICT (import_key) DO UPDATE SET import_key = EXCLUDED.import_key
+     RETURNING id, recipient_name, certificate_number, created_at, updated_at, (xmax = 0) AS inserted`,
+    [recipientName, certificateNumber, JSON.stringify(data), createdAt, updatedAt, importKey]
+  );
+  return result.rows[0];
+}
+
+async function importLegacySqliteDrafts() {
+  if (!existsSync(sqlitePath)) return 0;
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(sqlitePath, { readOnly: true });
+  try {
+    const rows = db.prepare(
+      'SELECT id, recipient_name, certificate_number, data_json, created_at, updated_at FROM drafts'
+    ).all();
+    let imported = 0;
+    for (const row of rows) {
+      let data;
+      try {
+        data = JSON.parse(row.data_json);
+      } catch {
+        data = {};
+      }
+      const saved = await insertNeonDraft({
+        recipientName: String(row.recipient_name || '').trim() || 'Tanpa nama',
+        certificateNumber: String(row.certificate_number || ''),
+        data,
+        importKey: `sqlite:${row.id}`,
+        createdAt: parseTimestamp(row.created_at),
+        updatedAt: parseTimestamp(row.updated_at)
+      });
+      if (saved.inserted) imported += 1;
+    }
+    return imported;
+  } finally {
+    db.close();
+  }
+}
+
 async function getLocalSqliteDb() {
   if (localDb) return localDb;
   const { DatabaseSync } = await import('node:sqlite');
@@ -170,13 +220,15 @@ async function handleDraftsApi(request, response, pathname) {
     const recipientName = String(data.in_recipient_name || '').trim() || 'Tanpa nama';
     const certificateNumber = String(data.in_cert_no || '').trim();
     if (storageMode === 'neon') {
-      const pool = await getPgPool();
-      const result = await pool.query(
-        `INSERT INTO drafts (recipient_name, certificate_number, data_json, created_at, updated_at)
-         VALUES ($1, $2, $3, now(), now()) RETURNING id, recipient_name, certificate_number, created_at, updated_at`,
-        [recipientName, certificateNumber, JSON.stringify(data)]
-      );
-      sendJson(response, 201, { draft: formatDraftRow(result.rows[0]) });
+      const row = await insertNeonDraft({
+        recipientName,
+        certificateNumber,
+        data,
+        importKey: typeof body.import_key === 'string' && body.import_key ? body.import_key : null,
+        createdAt: parseTimestamp(body.created_at),
+        updatedAt: parseTimestamp(body.updated_at)
+      });
+      sendJson(response, 201, { draft: formatDraftRow(row) });
       return;
     }
     if (storageMode === 'local-sqlite') {
@@ -300,6 +352,41 @@ async function handleDraftsApi(request, response, pathname) {
 const server = createServer(async (request, response) => {
   const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
 
+  if (requestUrl.pathname === '/api/drafts/import' && request.method === 'POST') {
+    if (applyLocalCors(request, response, 'POST, OPTIONS')) return;
+    if (storageMode !== 'neon') {
+      sendJson(response, 404, { error: 'Import hanya tersedia saat STORAGE_MODE=neon.' });
+      return;
+    }
+    try {
+      const body = await readJson(request);
+      const rows = Array.isArray(body.drafts) ? body.drafts : [];
+      let imported = 0;
+      for (const row of rows) {
+        let data;
+        try {
+          data = typeof row.data_json === 'string' ? JSON.parse(row.data_json) : row.data_json;
+        } catch {
+          data = {};
+        }
+        if (!data || typeof data !== 'object') continue;
+        const saved = await insertNeonDraft({
+          recipientName: String(row.recipient_name || data.in_recipient_name || '').trim() || 'Tanpa nama',
+          certificateNumber: String(row.certificate_number || data.in_cert_no || ''),
+          data,
+          importKey: String(row.import_key || `browser:${row.id}`),
+          createdAt: parseTimestamp(row.created_at),
+          updatedAt: parseTimestamp(row.updated_at)
+        });
+        if (saved.inserted) imported += 1;
+      }
+      sendJson(response, 200, { imported });
+    } catch (error) {
+      sendJson(response, error.status || 500, { error: error.message || 'Gagal mengimpor draft browser.' });
+    }
+    return;
+  }
+
   if (requestUrl.pathname === '/api/config') {
     if (applyLocalCors(request, response, 'GET, OPTIONS')) return;
     if (request.method === 'GET') {
@@ -342,6 +429,14 @@ const server = createServer(async (request, response) => {
   createReadStream(filePath).pipe(response);
 });
 
-server.listen(port, '127.0.0.1', () => {
+server.listen(port, '127.0.0.1', async () => {
   console.log(`Editor sertifikat berjalan di http://localhost:${port}`);
+  if (storageMode === 'neon') {
+    try {
+      const imported = await importLegacySqliteDrafts();
+      if (imported > 0) console.log(`Import draft dari SQLite lama: ${imported} baris ke Neon.`);
+    } catch (error) {
+      console.error('Gagal mengimpor draft SQLite lama ke Neon:', error.message);
+    }
+  }
 });
