@@ -982,6 +982,18 @@
       line-height: 1.45;
       color: #8b978f;
     }
+    .field-checkbox {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      margin-top: 7px;
+      font-size: 10.5px;
+      line-height: 1.4;
+      color: #5f6f67;
+      cursor: pointer;
+    }
+
+    .field-checkbox input { width: auto; flex-shrink: 0; }
 
     .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
@@ -1862,6 +1874,10 @@
           <div class="field">
             <label for="in_recipient_name">Nama Penerima</label>
             <input type="text" id="in_recipient_name" value="BOBI MAHENDRA" class="input-strong" placeholder="Nama lengkap penerima">
+            <label class="field-checkbox">
+              <input type="checkbox" id="chk_name_titlecase">
+              <span>Huruf awal kapital setiap kata (Bobi Mahendra, bukan BOBI MAHENDRA)</span>
+            </label>
           </div>
           <div class="field-row">
             <div class="field">
@@ -2352,6 +2368,7 @@
     let localSqliteDrafts = [];
     let currentDraftId = null;
     let draftDirty = false;
+    let nameTitleCase = false;
 
     function getApiUrl(path) {
       const isLocalLiveServer = window.location.protocol === 'file:' || window.location.port === '5500';
@@ -2478,9 +2495,9 @@
       return { name: trimmed, gelar: '' };
     }
 
-    function formatNameForCertificate(fullName) {
+    function formatNameForCertificate(fullName, titleCase = false) {
       const { name, gelar } = parseNameAndGelar(fullName);
-      const formattedName = name.toUpperCase();
+      const formattedName = titleCase ? toTitleCase(name) : name.toUpperCase();
       return gelar ? `${formattedName}, ${gelar}` : formattedName;
     }
 
@@ -2652,7 +2669,7 @@
           switch (field.output) {
             case 'out_recipient_name':
               // Kemenkes certificate: uppercase name, keep gelar proper case
-              value = formatNameForCertificate(value);
+              value = formatNameForCertificate(value, nameTitleCase);
               break;
             case 'out_curriculum_name':
               // Lampiran: title case name, keep gelar proper case
@@ -2672,6 +2689,21 @@
         });
       }
     });
+    // Checkbox: kapitalisasi setiap kata untuk nama penerima di sertifikat
+    const chkName = document.getElementById('chk_name_titlecase');
+    const inName = document.getElementById('in_recipient_name');
+    const outName = document.getElementById('out_recipient_name');
+    if (chkName && inName && outName) {
+      chkName.addEventListener('change', () => {
+        nameTitleCase = chkName.checked;
+        const value = inName.value;
+        if (!value) {
+          outName.textContent = '\u00a0';
+        } else {
+          outName.textContent = formatNameForCertificate(value, nameTitleCase);
+        }
+      });
+    }
 
     function updateCurriculumText() {
       const dateValue = document.getElementById('in_date').value.trim().replace(/^Pada\s+/i, '').replace(/^Tanggal,?\s+/i, '');
