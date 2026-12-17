@@ -2344,7 +2344,7 @@
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" d="M12 3.5 5 6.4v5.2c0 4.2 2.9 7.6 7 9.1 4.1-1.5 7-4.9 7-9.1V6.4L12 3.5Z"/>
         </svg>
-        Data tidak dikirim ke server mana pun — tersimpan di IndexedDB perangkat ini.
+        Draft tersimpan di Neon dan dapat diakses dari perangkat mana pun yang membuka editor ini.
       </p>
     </div>
   </section>
@@ -2382,6 +2382,10 @@
         throw new Error(data.error || `Permintaan gagal (HTTP ${response.status}).`);
       }
       return data;
+    }
+
+    function isApiBackedStorage() {
+      return draftStorageMode === 'local-sqlite' || draftStorageMode === 'neon';
     }
 
     const databaseReady = initializeDraftDatabase();
@@ -2584,12 +2588,14 @@
       try {
         try {
           const config = await fetchLocalJson('/api/config');
-          if (config.storageMode === 'local-sqlite') {
-            draftStorageMode = 'local-sqlite';
+          if (config.storageMode === 'neon' || config.storageMode === 'local-sqlite') {
+            draftStorageMode = config.storageMode;
             await refreshLocalDrafts();
             renderDraftList();
             document.getElementById('saveDraftButton').disabled = false;
-            setDraftStatus('SQLite lokal aktif. Draft tersimpan di drafts.sqlite.');
+            setDraftStatus(config.storageMode === 'neon'
+              ? 'Neon aktif. Draft tersimpan di database Neon.'
+              : 'SQLite lokal aktif. Draft tersimpan di drafts.sqlite.');
             return true;
           }
         } catch {
@@ -2616,10 +2622,10 @@
         setDraftStatus('SQLite siap. Draft tersimpan di browser ini.');
         return true;
       } catch (error) {
-        console.error('Gagal menginisialisasi SQLite:', error);
+        console.error('Gagal menginisialisasi penyimpanan draft:', error);
         const button = document.getElementById('saveDraftButton');
         button.disabled = true;
-        setDraftStatus('SQLite tidak tersedia. Periksa koneksi internet atau dukungan penyimpanan browser.', true);
+        setDraftStatus('Penyimpanan tidak tersedia. Periksa koneksi ke Neon dan internet.', true);
         return false;
       }
     }
@@ -2752,13 +2758,13 @@
     }
 
     function isDraftBackendReady() {
-      return draftStorageMode === 'local-sqlite' || Boolean(draftDb);
+      return isApiBackedStorage() || Boolean(draftDb);
     }
 
     async function saveDraft(options = {}) {
       const silent = Boolean(options && options.silent);
       if (!await databaseReady || !isDraftBackendReady()) {
-        setDraftStatus('SQLite belum siap. Draft belum disimpan.', true);
+        setDraftStatus('Penyimpanan belum siap. Draft belum disimpan.', true);
         return;
       }
 
@@ -2767,7 +2773,7 @@
       try {
         const data = getDraftFormData();
         let now = new Date().toISOString();
-        if (draftStorageMode === 'local-sqlite') {
+        if (isApiBackedStorage()) {
           if (currentDraftId === null) {
             const created = await fetchLocalJson('/api/drafts', {
               method: 'POST',
@@ -2838,7 +2844,7 @@
 
       const search = (document.getElementById('draftSearch')?.value || '').trim().toLowerCase();
       let allRows = [];
-      if (draftStorageMode === 'local-sqlite') {
+      if (isApiBackedStorage()) {
         allRows = localSqliteDrafts.map(d => [d.id, d.recipient_name, d.certificate_number, d.updated_at]);
       } else {
         const result = draftDb.exec('SELECT id, recipient_name, certificate_number, updated_at FROM drafts ORDER BY updated_at DESC');
@@ -2920,7 +2926,7 @@
     }
 
     async function getDraftDataById(draftId) {
-      if (draftStorageMode === 'local-sqlite') {
+      if (isApiBackedStorage()) {
         const res = await fetchLocalJson(`/api/drafts/${Number(draftId)}`);
         return res.draft ? JSON.parse(res.draft.data_json) : null;
       }
@@ -2953,7 +2959,7 @@
       if (!data) return;
 
       let newId;
-      if (draftStorageMode === 'local-sqlite') {
+      if (isApiBackedStorage()) {
         const created = await fetchLocalJson('/api/drafts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2978,7 +2984,7 @@
 
     async function deleteDraft(draftId) {
       if (!await databaseReady || !isDraftBackendReady() || !confirm('Hapus draft ini? Tindakan ini tidak dapat dibatalkan.')) return;
-      if (draftStorageMode === 'local-sqlite') {
+      if (isApiBackedStorage()) {
         await fetchLocalJson(`/api/drafts/${Number(draftId)}`, { method: 'DELETE' });
         await refreshLocalDrafts();
       } else {
@@ -2994,7 +3000,7 @@
     async function showDashboard() {
       if (!await databaseReady) return;
       if (currentDraftId !== null) await saveDraft({ silent: true });
-      if (draftStorageMode === 'local-sqlite') await refreshLocalDrafts();
+      if (isApiBackedStorage()) await refreshLocalDrafts();
       renderDraftList();
       document.body.classList.remove('show-preview');
       document.body.classList.add('dashboard-active');

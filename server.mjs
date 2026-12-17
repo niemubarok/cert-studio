@@ -2,6 +2,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 import { MAX_ATTACHMENT_BYTES, uploadAttachment } from './lib/cloudinary.mjs';
 
 const workspaceRoot = fileURLToPath(new URL('.', import.meta.url));
@@ -12,9 +13,39 @@ try {
 }
 
 const port = Number(process.env.PORT || 4173);
-const storageMode = process.env.STORAGE_MODE === 'local-sqlite' ? 'local-sqlite' : 'browser';
+const requestedMode = process.env.STORAGE_MODE;
+const storageMode = requestedMode === 'local-sqlite' || requestedMode === 'browser'
+  ? requestedMode
+  : 'neon';
 const sqlitePath = process.env.SQLITE_DB_PATH || join(workspaceRoot, 'drafts.sqlite');
 let localDb = null;
+let pgPool = null;
+
+async function getPgPool() {
+  if (pgPool) return pgPool;
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    const error = new Error('DATABASE_URL tidak ditemukan. Jalankan `neon env pull` dulu.');
+    error.status = 500;
+    throw error;
+  }
+  pgPool = new pg.Pool({ connectionString });
+  return pgPool;
+}
+
+function formatDraftRow(row) {
+  const draft = {
+    id: Number(row.id),
+    recipient_name: row.recipient_name,
+    certificate_number: row.certificate_number
+  };
+  if ('data_json' in row) {
+    draft.data_json = typeof row.data_json === 'string' ? row.data_json : JSON.stringify(row.data_json);
+  }
+  if (row.created_at) draft.created_at = new Date(row.created_at).toISOString();
+  if (row.updated_at) draft.updated_at = new Date(row.updated_at).toISOString();
+  return draft;
+}
 
 async function getLocalSqliteDb() {
   if (localDb) return localDb;
@@ -109,82 +140,157 @@ function applyLocalCors(request, response, methods) {
 }
 
 async function handleDraftsApi(request, response, pathname) {
-  if (storageMode !== 'local-sqlite') {
-    sendJson(response, 404, { error: 'Penyimpanan SQLite lokal tidak aktif (STORAGE_MODE=browser).' });
-    return;
-  }
-
-  const db = await getLocalSqliteDb();
   const idMatch = pathname.match(/^\/api\/drafts\/(\d+)$/);
+  const draftId = idMatch ? Number(idMatch[1]) : null;
 
   if (pathname === '/api/drafts' && request.method === 'GET') {
-    const drafts = db.prepare(
-      'SELECT id, recipient_name, certificate_number, updated_at FROM drafts ORDER BY updated_at DESC'
-    ).all();
-    sendJson(response, 200, { drafts });
+    if (storageMode === 'neon') {
+      const pool = await getPgPool();
+      const result = await pool.query(
+        'SELECT id, recipient_name, certificate_number, updated_at FROM drafts ORDER BY updated_at DESC, id DESC'
+      );
+      sendJson(response, 200, { drafts: result.rows.map(formatDraftRow) });
+      return;
+    }
+    if (storageMode === 'local-sqlite') {
+      const db = await getLocalSqliteDb();
+      const drafts = db.prepare(
+        'SELECT id, recipient_name, certificate_number, updated_at FROM drafts ORDER BY updated_at DESC'
+      ).all();
+      sendJson(response, 200, { drafts });
+      return;
+    }
+    sendJson(response, 404, { error: 'Penyimpanan SQLite lokal tidak aktif.' });
     return;
   }
 
   if (pathname === '/api/drafts' && request.method === 'POST') {
     const body = await readJson(request);
     const data = body.data && typeof body.data === 'object' ? body.data : body;
-    const now = new Date().toISOString();
     const recipientName = String(data.in_recipient_name || '').trim() || 'Tanpa nama';
     const certificateNumber = String(data.in_cert_no || '').trim();
-    const result = db.prepare(
-      'INSERT INTO drafts (recipient_name, certificate_number, data_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(recipientName, certificateNumber, JSON.stringify(data), now, now);
-    sendJson(response, 201, {
-      draft: {
-        id: Number(result.lastInsertRowid),
-        recipient_name: recipientName,
-        certificate_number: certificateNumber,
-        created_at: now,
-        updated_at: now
-      }
-    });
-    return;
-  }
-
-  if (idMatch && request.method === 'GET') {
-    const draft = db.prepare(
-      'SELECT id, recipient_name, certificate_number, data_json, created_at, updated_at FROM drafts WHERE id = ?'
-    ).get(Number(idMatch[1]));
-    if (!draft) {
-      sendJson(response, 404, { error: 'Draft tidak ditemukan.' });
+    if (storageMode === 'neon') {
+      const pool = await getPgPool();
+      const result = await pool.query(
+        `INSERT INTO drafts (recipient_name, certificate_number, data_json, created_at, updated_at)
+         VALUES ($1, $2, $3, now(), now()) RETURNING id, recipient_name, certificate_number, created_at, updated_at`,
+        [recipientName, certificateNumber, JSON.stringify(data)]
+      );
+      sendJson(response, 201, { draft: formatDraftRow(result.rows[0]) });
       return;
     }
-    sendJson(response, 200, { draft });
+    if (storageMode === 'local-sqlite') {
+      const db = await getLocalSqliteDb();
+      const now = new Date().toISOString();
+      const result = db.prepare(
+        'INSERT INTO drafts (recipient_name, certificate_number, data_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+      ).run(recipientName, certificateNumber, JSON.stringify(data), now, now);
+      sendJson(response, 201, {
+        draft: {
+          id: Number(result.lastInsertRowid),
+          recipient_name: recipientName,
+          certificate_number: certificateNumber,
+          created_at: now,
+          updated_at: now
+        }
+      });
+      return;
+    }
+    sendJson(response, 404, { error: 'Penyimpanan SQLite lokal tidak aktif.' });
     return;
   }
 
-  if (idMatch && request.method === 'PUT') {
+  if (draftId !== null && request.method === 'GET') {
+    if (storageMode === 'neon') {
+      const pool = await getPgPool();
+      const result = await pool.query(
+        'SELECT id, recipient_name, certificate_number, data_json, created_at, updated_at FROM drafts WHERE id = $1',
+        [draftId]
+      );
+      if (!result.rows.length) {
+        sendJson(response, 404, { error: 'Draft tidak ditemukan.' });
+        return;
+      }
+      sendJson(response, 200, { draft: formatDraftRow(result.rows[0]) });
+      return;
+    }
+    if (storageMode === 'local-sqlite') {
+      const db = await getLocalSqliteDb();
+      const draft = db.prepare(
+        'SELECT id, recipient_name, certificate_number, data_json, created_at, updated_at FROM drafts WHERE id = ?'
+      ).get(draftId);
+      if (!draft) {
+        sendJson(response, 404, { error: 'Draft tidak ditemukan.' });
+        return;
+      }
+      sendJson(response, 200, { draft });
+      return;
+    }
+    sendJson(response, 404, { error: 'Penyimpanan SQLite lokal tidak aktif.' });
+    return;
+  }
+
+  if (draftId !== null && request.method === 'PUT') {
     const body = await readJson(request);
     const data = body.data && typeof body.data === 'object' ? body.data : body;
-    const now = new Date().toISOString();
     const recipientName = String(data.in_recipient_name || '').trim() || 'Tanpa nama';
     const certificateNumber = String(data.in_cert_no || '').trim();
-    const result = db.prepare(
-      'UPDATE drafts SET recipient_name = ?, certificate_number = ?, data_json = ?, updated_at = ? WHERE id = ?'
-    ).run(recipientName, certificateNumber, JSON.stringify(data), now, Number(idMatch[1]));
-    if (result.changes === 0) {
-      sendJson(response, 404, { error: 'Draft tidak ditemukan.' });
+    if (storageMode === 'neon') {
+      const pool = await getPgPool();
+      const result = await pool.query(
+        `UPDATE drafts SET recipient_name = $1, certificate_number = $2, data_json = $3, updated_at = now()
+         WHERE id = $4 RETURNING id, recipient_name, certificate_number, updated_at`,
+        [recipientName, certificateNumber, JSON.stringify(data), draftId]
+      );
+      if (!result.rows.length) {
+        sendJson(response, 404, { error: 'Draft tidak ditemukan.' });
+        return;
+      }
+      sendJson(response, 200, { draft: formatDraftRow(result.rows[0]) });
       return;
     }
-    sendJson(response, 200, {
-      draft: {
-        id: Number(idMatch[1]),
-        recipient_name: recipientName,
-        certificate_number: certificateNumber,
-        updated_at: now
+    if (storageMode === 'local-sqlite') {
+      const db = await getLocalSqliteDb();
+      const now = new Date().toISOString();
+      const result = db.prepare(
+        'UPDATE drafts SET recipient_name = ?, certificate_number = ?, data_json = ?, updated_at = ? WHERE id = ?'
+      ).run(recipientName, certificateNumber, JSON.stringify(data), now, draftId);
+      if (result.changes === 0) {
+        sendJson(response, 404, { error: 'Draft tidak ditemukan.' });
+        return;
       }
-    });
+      sendJson(response, 200, {
+        draft: {
+          id: draftId,
+          recipient_name: recipientName,
+          certificate_number: certificateNumber,
+          updated_at: now
+        }
+      });
+      return;
+    }
+    sendJson(response, 404, { error: 'Penyimpanan SQLite lokal tidak aktif.' });
     return;
   }
 
-  if (idMatch && request.method === 'DELETE') {
-    db.prepare('DELETE FROM drafts WHERE id = ?').run(Number(idMatch[1]));
-    sendJson(response, 200, { deleted: true });
+  if (draftId !== null && request.method === 'DELETE') {
+    if (storageMode === 'neon') {
+      const pool = await getPgPool();
+      const result = await pool.query('DELETE FROM drafts WHERE id = $1', [draftId]);
+      if (!result.rowCount) {
+        sendJson(response, 404, { error: 'Draft tidak ditemukan.' });
+        return;
+      }
+      sendJson(response, 200, { deleted: true });
+      return;
+    }
+    if (storageMode === 'local-sqlite') {
+      const db = await getLocalSqliteDb();
+      db.prepare('DELETE FROM drafts WHERE id = ?').run(draftId);
+      sendJson(response, 200, { deleted: true });
+      return;
+    }
+    sendJson(response, 404, { error: 'Penyimpanan SQLite lokal tidak aktif.' });
     return;
   }
 
@@ -207,7 +313,7 @@ const server = createServer(async (request, response) => {
     try {
       await handleDraftsApi(request, response, requestUrl.pathname);
     } catch (error) {
-      sendJson(response, error.status || 500, { error: error.message || 'Kesalahan server SQLite lokal.' });
+      sendJson(response, error.status || 500, { error: error.message || 'Kesalahan server penyimpanan draft.' });
     }
     return;
   }

@@ -2,3 +2,5 @@
 .env.*
 !.env.example
 .vercel
+.neon
+node_modules/
