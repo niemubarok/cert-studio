@@ -151,7 +151,7 @@
 
     .certificate-qr {
       display: inline-block;
-      padding: 2px;
+      padding: 1px;
       background: #fff;
     }
 
@@ -3344,7 +3344,7 @@
       qr.addData(text);
       qr.make();
       const count = qr.getModuleCount();
-      const margin = 2;
+      const margin = 1;
       const targetSize = 230;
       const cell = Math.max(2, Math.floor(targetSize / (count + margin * 2)));
       const size = (count + margin * 2) * cell;
